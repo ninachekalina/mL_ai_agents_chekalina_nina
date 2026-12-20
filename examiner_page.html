@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Экзаменатор TechnoN</title>
+<style>
+ body{font-family:system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;background:#fafafa;color:#222}
+ h1{font-size:1.6rem}
+ select,input[type=number],textarea,button{font-size:16px;padding:8px;margin:4px 0;box-sizing:border-box}
+ textarea{width:100%;min-height:120px;resize:vertical}
+ .tag{color:#888;font-size:14px}
+ table{border-collapse:collapse;width:100%}
+ td,th{border:1px solid #ccc;padding:6px;text-align:left;font-size:14px;vertical-align:top}
+ .option{display:block;margin:8px 0;font-weight:normal}
+ #answer_error{min-height:1.2em}
+ .ok{color:#1a7f37;font-weight:600}
+ .bad{color:#c0392b;font-weight:600}
+ button{cursor:pointer;background:#2b6cb0;color:#fff;border:0;border-radius:6px;padding:10px 16px}
+ button:disabled{background:#999;cursor:default}
+ .row{margin:8px 0}
+ .qtext{margin:16px 0;font-size:1.1rem}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+let sid = null, queue = [], idx = 0;
+const app = document.getElementById("app");
+
+function esc(s) {
+  return (s || "")
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+async function renderSetup() {
+  app.innerHTML = `<h1>Экзаменатор TechnoN</h1>
+    <p>Правила экзамена: выберите главу и число вопросов — можно больше десяти. 
+Открытые вопросы отвечайте своими словами, называя ключевые понятия.
+ Вернуться к уже отвеченному вопросу нельзя — отвечайте обдуманно. По завершении вы получите отчёт с оценкой каждого вопроса и общим баллом за экзамен.</p>
+    <div class="row">Тема:
+      <select id="ch">
+        <option value="">Тестирование по курсу "Технологии обработки, анализа и больших данных"</option>
+      </select>
+    </div>
+    <div class="row">Вопросов:
+      <input id="n" type="number" min="1" max="60" value="10">
+    </div>
+    <button onclick="start()">Начать экзамен</button>`;
+  try {
+    const resp = await fetch("/api/chapters");
+    const chs = await resp.json();
+    if (resp.ok && Array.isArray(chs)) {
+      const sel = document.getElementById("ch");
+      chs.forEach(c => {
+        const o = document.createElement("option");
+        o.value = c.id;
+        o.textContent = c.name;
+        sel.appendChild(o);
+      });
+    }
+  } catch (e) {
+    /* сервер старый или недоступен — останется только «все главы» */
+  }
+}
+
+
+async function start() {
+  const ch = document.getElementById("ch").value;
+  const n = document.getElementById("n").value || 10;
+  const resp = await fetch(`/api/start?chapter=${encodeURIComponent(ch)}&n=${encodeURIComponent(n)}`);
+  const d = await resp.json();
+  if (!resp.ok || !d.session_id) {
+    app.innerHTML = `<p class="bad">Не удалось начать экзамен: ${esc(d.error || resp.status)}</p>`;
+    return;
+  }
+  sid = d.session_id; queue = d.questions; idx = 0;
+  renderQuestion();
+}
+
+function renderQuestion() {
+  if (idx >= queue.length) return renderReport();
+  const q = queue[idx];
+  const input = q.options ? `
+    <div id="options">${q.options.map(o => `
+      <label class="option"><input type="${q.type === "single_choice" ? "radio" : "checkbox"}"
+        name="option" value="${esc(o.id)}"> ${esc(o.text)}</label>`).join("")}</div>` : `
+    <textarea id="ans" placeholder="Ваш ответ..."></textarea>`;
+  app.innerHTML = `
+    <p class="tag">Вопрос ${idx + 1} из ${queue.length} · тип: ${esc(q.type)} · уровень: ${esc(String(q.level))}</p>
+    <div class="qtext"><b>${esc(q.question)}</b></div>
+    ${input}<br>
+    <p id="answer_error" class="bad"></p>
+    <button id="btn" onclick="answer()">Ответить</button>`;
+  const focus = document.getElementById("ans") || document.querySelector('input[name="option"]');
+  if (focus) focus.focus();
+}
+
+async function answer() {
+  const btn = document.getElementById("btn");
+  const q = queue[idx];
+  let value;
+  if (q.options) {
+    const selected = [...document.querySelectorAll('input[name="option"]:checked')].map(x => x.value);
+    value = q.type === "single_choice" ? (selected[0] || "") : selected;
+    if (q.type === "single_choice" && !value || q.type === "multi_choice" && !selected.length) {
+      document.getElementById("answer_error").textContent = "Выберите вариант ответа.";
+      return;
+    }
+  } else {
+    value = document.getElementById("ans").value;
+  }
+  btn.disabled = true;
+  const resp = await fetch("/api/answer", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({session_id: sid, q_id: q.q_id, answer: value})
+  });
+  if (!resp.ok) {
+    const d = await resp.json();
+    document.getElementById("answer_error").textContent = d.error || "Не удалось отправить ответ.";
+    btn.disabled = false;
+    return;
+  }
+  idx++;
+  renderQuestion();
+}
+
+async function renderReport() {
+  const resp = await fetch(`/api/report?sid=${encodeURIComponent(sid)}`);
+  const d = await resp.json();
+  if (!resp.ok) {
+    app.innerHTML = `<p class="bad">Не удалось получить отчёт: ${esc(d.error || resp.status)}</p>`;
+    return;
+  }
+  const rows = d.results.map(x => {
+    const isChoice = x.type === "single_choice" || x.type === "multi_choice";
+    const details = isChoice ? `
+      Выбрано: ${esc(x.selected_options.length ? x.selected_options.join("; ") : "—")}<br>
+      Верно: ${esc(x.correct_options.join("; "))}` : `
+      ${x.missing.length ? "не названо: " + esc(x.missing.join(", ")) : "—"}
+      ${x.llm_feedback ? `<br><span class="tag">LLM: ${esc(x.llm_feedback)}</span>` : ""}
+      ${x.llm_error ? `<br><span class="bad">LLM недоступен: ${esc(x.llm_error)}; использован детерминированный результат.</span>` : ""}`;
+    return `<tr>
+      <td>${esc(x.q_id)}<br><span class="tag">${esc(x.question)}</span></td>
+      <td class="${x.pass ? "ok" : "bad"}">${x.pass ? "зачёт" : "не зачёт"}<br>${Math.round((x.score || 0) * 100)}%</td>
+      <td>${details}</td>
+      <td>${esc(x.reference_answer)}</td>
+    </tr>`;
+  }).join("");
+  app.innerHTML = `<h2>Результат</h2>
+    <p>Зачётных: <b>${d.passed} из ${d.total}</b>. Общий балл: <b>${Math.round((d.score || 0) * 100)}%</b>.</p>
+    <table>
+      <tr><th>Вопрос</th><th>Вердикт</th><th>Пробелы / выбор / оценка LLM</th><th>Эталон</th></tr>
+      ${rows}
+    </table>
+    <br><button onclick="sid=null;renderSetup()">Новый экзамен</button>`;
+}
+
+renderSetup();
+</script>
+</body>
+</html>
