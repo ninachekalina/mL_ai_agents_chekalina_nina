@@ -1,6 +1,5 @@
 __pycache__/
 *.pyc
-llm_grades_cache.json
 exams/
 *.log
 .env
