@@ -65,7 +65,6 @@ DEFAULT_N = 10
 MIN_N = 1
 MAX_N = 60
 
-
 # Названия глав для интерфейса.
 CHAPTERS = {
     "2": "Различные типы больших данных",
@@ -78,7 +77,6 @@ CHAPTERS = {
     "9": "Столбовые базы данных",
     "10": "Графовые базы данных",
 }
-
 
 
 def load_bank():
@@ -107,7 +105,6 @@ def grade(answer, q, pass_threshold=0.5):
         "found": found,
         "missing": missing,
     }
-
 
 
 def is_choice(q):
@@ -312,11 +309,10 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/":
             self._send_html(PAGE.read_text(encoding="utf-8"))
             return
-	
-	if u.path == "/api/chapters":
+
+        if u.path == "/api/chapters":
             self._send([{"id": k, "name": v} for k, v in CHAPTERS.items()])
             return
-
 
         if u.path == "/api/start":
             chapter = q.get("chapter", [""])[0]
