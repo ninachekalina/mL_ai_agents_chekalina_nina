@@ -16,6 +16,7 @@
  #answer_error{min-height:1.2em}
  .ok{color:#1a7f37;font-weight:600}
  .bad{color:#c0392b;font-weight:600}
+ .rev{color:#b45309;font-weight:600}
  button{cursor:pointer;background:#2b6cb0;color:#fff;border:0;border-radius:6px;padding:10px 16px}
  button:disabled{background:#999;cursor:default}
  .row{margin:8px 0}
@@ -136,21 +137,25 @@ async function renderReport() {
   }
   const rows = d.results.map(x => {
     const isChoice = x.type === "single_choice" || x.type === "multi_choice";
+    const verdict = x.needs_review
+      ? `<td class="rev">на проверке<br>—</td>`
+      : `<td class="${x.pass ? "ok" : "bad"}">${x.pass ? "зачёт" : "не зачёт"}<br>${Math.round((x.score || 0) * 100)}%</td>`;
     const details = isChoice ? `
       Выбрано: ${esc(x.selected_options.length ? x.selected_options.join("; ") : "—")}<br>
       Верно: ${esc(x.correct_options.join("; "))}` : `
       ${x.missing.length ? "не названо: " + esc(x.missing.join(", ")) : "—"}
       ${x.llm_feedback ? `<br><span class="tag">LLM: ${esc(x.llm_feedback)}</span>` : ""}
-      ${x.llm_error ? `<br><span class="bad">LLM недоступен: ${esc(x.llm_error)}; использован детерминированный результат.</span>` : ""}`;
+      ${x.needs_review ? `<br><span class="rev">Требует проверки${x.llm_error ? ": LLM недоступна (" + esc(x.llm_error) + ")" : ""} — ответ не понижает итоговый балл, дождитесь оценки преподавателя.</span>` : ""}
+      ${!x.needs_review && x.llm_error ? `<br><span class="bad">LLM недоступен: ${esc(x.llm_error)}; использован детерминированный результат.</span>` : ""}`;
     return `<tr>
       <td>${esc(x.q_id)}<br><span class="tag">${esc(x.question)}</span></td>
-      <td class="${x.pass ? "ok" : "bad"}">${x.pass ? "зачёт" : "не зачёт"}<br>${Math.round((x.score || 0) * 100)}%</td>
+      ${verdict}
       <td>${details}</td>
       <td>${esc(x.reference_answer)}</td>
     </tr>`;
   }).join("");
   app.innerHTML = `<h2>Результат</h2>
-    <p>Зачётных: <b>${d.passed} из ${d.total}</b>. Общий балл: <b>${Math.round((d.score || 0) * 100)}%</b>.</p>
+    <p>Зачётных: <b>${d.passed} из ${d.total}</b>. На проверке: <b>${d.needs_review || 0}</b>. Общий балл: <b>${Math.round((d.score || 0) * 100)}%</b>.</p>
     <table>
       <tr><th>Вопрос</th><th>Вердикт</th><th>Пробелы / выбор / оценка LLM</th><th>Эталон</th></tr>
       ${rows}

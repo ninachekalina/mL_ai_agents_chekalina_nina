@@ -28,7 +28,7 @@ LLM_CACHE_FILE = ROOT / "llm_grades_cache.json"
 
 DEFAULT_CONFIG = {
     "llm_grading_enabled": True,
-    "llm_grading_threshold": 0.25,
+    "llm_review_threshold": 0.25,
     "llm_api_url": "",
     "llm_model": "",
     "llm_timeout_seconds": 30,
@@ -230,13 +230,36 @@ class UrllibLLMClient:
 
 
 def grade_open(answer, q, config=None, client=None):
+    """Оценка открытого ответа.
+
+    Пустой ответ — окончательный не зачёт.
+    Полные совпадения (score >= 1.0) — окончательный зачёт без LLM.
+    Частичные совпадения ниже порога review_threshold — детерминированная
+    оценка без LLM (слушатель не воспроизвёл эталон).
+    Непустые ответы без буквальных совпадений уходят на смысловую проверку
+    LLM; если модель недоступна или отключена — ставится needs_review
+    («требует проверки»), а не окончательный не зачёт.
+    """
     config = config or CONFIG
     deterministic = grade(answer, q)
     result = {**deterministic, "graded_by": "deterministic"}
     score = deterministic["score"]
-    review_threshold = float(config.get("llm_review_threshold", 0.25))
-    if not config.get("llm_grading_enabled") or score >= 1.0 or score < review_threshold:
+
+    if not (answer or "").strip():
         return result
+    if score >= 1.0:
+        return result
+
+    review_threshold = float(
+        config.get("llm_review_threshold", config.get("llm_grading_threshold", 0.25))
+    )
+    if deterministic["found"] and score < review_threshold:
+        return result
+
+    if not config.get("llm_grading_enabled"):
+        result["needs_review"] = True
+        return result
+
     key = _llm_cache_key(q["q_id"], answer)
     cached = _llm_cache_get(key)
     if cached is not None:
@@ -261,13 +284,13 @@ def grade_open(answer, q, config=None, client=None):
             _llm_cache_put(key, cached_result)
             return {**result, **cached_result}
         except RuntimeError as exc:
-            return {**result, "llm_error": type(exc).__name__}
+            return {**result, "needs_review": True, "llm_error": type(exc).__name__}
         except Exception as exc:
             if attempt + 1 < attempts:
                 time.sleep(float(config.get("llm_retry_backoff_seconds", 0.25)) * (2 ** attempt))
                 continue
-            return {**result, "llm_error": type(exc).__name__}
-    return {**result, "llm_error": "llm_unavailable"}
+            return {**result, "needs_review": True, "llm_error": type(exc).__name__}
+    return {**result, "needs_review": True, "llm_error": "llm_unavailable"}
 
 
 def grade_answer(answer, q, config=None, client=None):
@@ -283,6 +306,29 @@ def _parse_n(raw):
     except (TypeError, ValueError):
         return DEFAULT_N
     return max(MIN_N, min(MAX_N, n))
+
+
+def _default_grade(qq):
+    """Оценка неотвеченного вопроса для отчёта."""
+    if is_choice(qq):
+        return {
+            "pass": False,
+            "score": 0.0,
+            "selected_option_ids": [],
+            "correct_option_ids": sorted(qq.get("correct_options") or []),
+            "selected_options": [],
+            "correct_options": [
+                o["text"] for o in qq.get("options") or []
+                if o["id"] in (qq.get("correct_options") or [])
+            ],
+        }
+    return {
+        "pass": False,
+        "score": 0.0,
+        "found": [],
+        "missing": list(qq.get("key_tokens") or []),
+        "graded_by": "deterministic",
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -344,26 +390,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             res = []
             for qq in s["questions"]:
-                g = s["grades"].get(qq["q_id"]) or (
-                    {
-                        "pass": False,
-                        "score": 0.0,
-                        "selected_option_ids": [],
-                        "correct_option_ids": sorted(qq.get("correct_options") or []),
-                        "selected_options": [],
-                        "correct_options": [
-                            o["text"] for o in qq.get("options") or []
-                            if o["id"] in (qq.get("correct_options") or [])
-                        ],
-                    }
-                    if is_choice(qq) else {
-                        "pass": False,
-                        "score": 0.0,
-                        "found": [],
-                        "missing": list(qq.get("key_tokens") or []),
-                        "graded_by": "deterministic",
-                    }
-                )
+                g = s["grades"].get(qq["q_id"]) or _default_grade(qq)
                 res.append(
                     {
                         **g,
@@ -373,12 +400,18 @@ class Handler(BaseHTTPRequestHandler):
                         "reference_answer": qq.get("reference_answer", ""),
                     }
                 )
-            passed = sum(1 for x in res if x["pass"])
+            # Счёт считается только по решённым ответам: «требует проверки»
+            # не снижает процент, но показывается отдельной строкой.
+            decided = [x for x in res if not x.get("needs_review")]
+            needs_review = len(res) - len(decided)
+            passed = sum(1 for x in decided if x["pass"])
             self._send(
                 {
                     "total": len(res),
                     "passed": passed,
-                    "score": (passed / len(res)) if res else 0.0,
+                    "failed": len(decided) - passed,
+                    "needs_review": needs_review,
+                    "score": (passed / len(decided)) if decided else 0.0,
                     "results": res,
                 }
             )
