@@ -28,7 +28,6 @@ LLM_CACHE_FILE = ROOT / "llm_grades_cache.json"
 
 DEFAULT_CONFIG = {
     "llm_grading_enabled": True,
-    "llm_review_threshold": 0.25,
     "llm_api_url": "",
     "llm_model": "",
     "llm_timeout_seconds": 30,
@@ -234,26 +233,18 @@ def grade_open(answer, q, config=None, client=None):
 
     Пустой ответ — окончательный не зачёт.
     Полные совпадения (score >= 1.0) — окончательный зачёт без LLM.
-    Частичные совпадения ниже порога review_threshold — детерминированная
-    оценка без LLM (слушатель не воспроизвёл эталон).
-    Непустые ответы без буквальных совпадений уходят на смысловую проверку
-    LLM; если модель недоступна или отключена — ставится needs_review
-    («требует проверки»), а не окончательный не зачёт.
+    Все остальные непустые ответы уходят на смысловую проверку LLM,
+    включая частичные совпадения ниже любого порога: если модель
+    недоступна или отключена — ставится needs_review («требует
+    проверки»), а не окончательный не зачёт.
     """
     config = config or CONFIG
     deterministic = grade(answer, q)
     result = {**deterministic, "graded_by": "deterministic"}
-    score = deterministic["score"]
 
     if not (answer or "").strip():
         return result
-    if score >= 1.0:
-        return result
-
-    review_threshold = float(
-        config.get("llm_review_threshold", config.get("llm_grading_threshold", 0.25))
-    )
-    if deterministic["found"] and score < review_threshold:
+    if deterministic["score"] >= 1.0:
         return result
 
     if not config.get("llm_grading_enabled"):
@@ -291,6 +282,7 @@ def grade_open(answer, q, config=None, client=None):
                 continue
             return {**result, "needs_review": True, "llm_error": type(exc).__name__}
     return {**result, "needs_review": True, "llm_error": "llm_unavailable"}
+
 
 
 def grade_answer(answer, q, config=None, client=None):
